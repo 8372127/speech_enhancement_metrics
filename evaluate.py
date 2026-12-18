@@ -1,5 +1,40 @@
 """Calculate objective speech enhancement metrics from audio files."""
 
+# 在 evaluate.py 所在目录运行，先执行 conda activate tools。
+#
+# 数据目录示例
+# data/
+# ├── clean/
+# │   ├── spk1/001.wav
+# │   └── spk2/002.wav
+# ├── enhanced/
+# │   ├── spk1/001.wav
+# │   └── spk2/002.wav
+# ├── clean.scp
+# └── enhanced.scp
+#
+# 单对音频，参考和增强音频应事先对齐
+# python evaluate.py -r data/clean/spk1/001.wav -e data/enhanced/spk1/001.wav
+#
+# 批量目录，递归扫描增强目录，按相同的相对路径配对
+# python evaluate.py -r data/clean -e data/enhanced --jobs 4 -o scores.csv
+#
+# SCP 清单每行写一个语音 ID 和一个音频路径，两个清单按 ID 配对。
+# 相对路径优先从清单所在目录解析。
+# data/clean.scp 内容
+# utt001 clean/spk1/001.wav
+# utt002 clean/spk2/002.wav
+# data/enhanced.scp 内容
+# utt001 enhanced/spk1/001.wav
+# utt002 enhanced/spk2/002.wav
+# python evaluate.py -r data/clean.scp -e data/enhanced.scp --metrics stoi estoi -o scores.csv
+#
+# 只计算 DNSMOS 时只需提供增强音频
+# python evaluate.py -e data/enhanced --metrics dnsmos -o dnsmos.csv
+#
+# 省略 --metrics 会计算全部指标，省略 -o 会将 CSV 写到标准输出。
+# 有 CUDA 环境时可加 --device cuda，PESQ 仍在 CPU 上运行。
+
 import argparse
 import csv
 import os
@@ -7,7 +42,6 @@ import sys
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import ExitStack
 from functools import lru_cache, partial
-from math import gcd
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -20,11 +54,10 @@ from metrics.si_sdr import si_sdr
 
 
 METRICS = ("si-sdr", "pesq-wb", "pesq-nb", "stoi", "estoi", "dnsmos")
-LEGACY_METRICS = ("si-sdr", "pesq", "stoi", "estoi", "dnsmos")
 STOI_METRICS = {"stoi", "estoi"}
 ARRAY_METRICS = {"si-sdr", *STOI_METRICS}
 CUDA_METRICS = ARRAY_METRICS | {"dnsmos"}
-PESQ_METRICS = {"pesq", "pesq-wb", "pesq-nb"}
+PESQ_MODES = {"pesq": "wb", "pesq-wb": "wb", "pesq-nb": "nb"}
 SCORE_ERRORS = (ValueError, RuntimeError, RuntimeWarning, MemoryError)
 AUDIO_SUFFIXES = {".wav", ".flac", ".ogg", ".mp3", ".aif", ".aiff", ".au"}
 
@@ -102,8 +135,7 @@ def resample(audio, rate, target_rate):
         return audio
     from scipy.signal import resample_poly
 
-    divisor = gcd(rate, target_rate)
-    return resample_poly(audio, target_rate // divisor, rate // divisor)
+    return resample_poly(audio, target_rate, rate)
 
 
 def check_duration(clean, clean_rate, enhanced, enhanced_rate):
@@ -124,9 +156,7 @@ def aligned_pair(clean, clean_rate, enhanced, enhanced_rate, target_rate):
     return clean[:length], enhanced[:length]
 
 
-def evaluate_pair(
-    enhanced_path, reference_path, metrics, pesq_mode, dnsmos, array_module=np, pesq_jobs=1,
-):
+def evaluate_pair(enhanced_path, reference_path, metrics, dnsmos, array_module=np, pesq_jobs=1):
     enhanced, enhanced_rate = read_audio(enhanced_path)
     scores = {}
     errors = []
@@ -144,7 +174,8 @@ def evaluate_pair(
         clean, clean_rate = read_audio(reference_path)
         check_duration(clean, clean_rate, enhanced, enhanced_rate)
     except (ValueError, RuntimeError) as error:
-        return scores, [str(error)]
+        errors.append(str(error))
+        return scores, errors
 
     stoi_metrics = [metric for metric in metrics if metric in STOI_METRICS]
     aligned = None
@@ -163,8 +194,8 @@ def evaluate_pair(
         try:
             if metric == "si-sdr":
                 scores[metric] = si_sdr(*aligned, array_module=array_module)
-            elif metric in PESQ_METRICS:
-                mode = pesq_mode if metric == "pesq" else metric.removeprefix("pesq-")
+            elif metric in PESQ_MODES:
+                mode = PESQ_MODES[metric]
                 rate = PESQ_RATES[mode]
                 if aligned is not None and rate == clean_rate:
                     pesq_pair = aligned
@@ -203,7 +234,7 @@ def load_cuda_arrays():
     return cupy
 
 
-def score_pair(pair, metrics, pesq_mode, p835_threads, device, pesq_jobs=1):
+def score_pair(pair, metrics, p835_threads, device, pesq_jobs=1):
     name, enhanced, reference = pair
     if metrics == ("dnsmos",):
         reference = None
@@ -211,7 +242,7 @@ def score_pair(pair, metrics, pesq_mode, p835_threads, device, pesq_jobs=1):
     use_cuda_arrays = device == "cuda" and not ARRAY_METRICS.isdisjoint(metrics)
     array_module = load_cuda_arrays() if use_cuda_arrays else np
     try:
-        scores, errors = evaluate_pair(enhanced, reference, metrics, pesq_mode, dnsmos, array_module, pesq_jobs)
+        scores, errors = evaluate_pair(enhanced, reference, metrics, dnsmos, array_module, pesq_jobs)
     except (ValueError, RuntimeError) as error:
         scores, errors = {}, [str(error)]
     return name, scores, errors
@@ -265,8 +296,7 @@ def write_scores(output, results, metrics):
 def run_batch(args, pairs, metrics):
     jobs = min(args.jobs, len(pairs))
     cpu_count = available_cpus()
-    thread_limit = args.dnsmos_threads if args.device == "cpu" else 4
-    p835_threads = min(thread_limit, max(1, cpu_count // jobs))
+    p835_threads = min(args.dnsmos_threads, max(1, cpu_count // jobs))
 
     cuda_selection = CUDA_METRICS if args.device == "cuda" else set()
     cuda_metrics = tuple(metric for metric in metrics if metric in cuda_selection)
@@ -280,7 +310,6 @@ def run_batch(args, pairs, metrics):
     score = partial(
         score_pair,
         metrics=metrics,
-        pesq_mode=args.pesq_mode or "wb",
         p835_threads=p835_threads,
         device=args.device,
         pesq_jobs=min(args.jobs, cpu_count) if len(pairs) == 1 else 1,
@@ -315,24 +344,22 @@ def main():
         "--metrics", nargs="+", type=str.lower, choices=(*METRICS, "pesq"),
         help="metrics to compute (defaults to all, with separate PESQ WB and NB scores)",
     )
-    parser.add_argument("--pesq-mode", choices=PESQ_RATES, help="mode for the legacy pesq column")
     parser.add_argument(
-        "--device", choices=("cpu", "cuda"), default="cpu", help="device for SI-SDR, STOI, ESTOI and DNSMOS",
+        "--device", choices=("cpu", "cuda"), default="cuda", help="device for SI-SDR, STOI, ESTOI and DNSMOS",
     )
     parser.add_argument(
         "--dnsmos-threads", type=int, default=4,
-        help="maximum threads per CPU DNSMOS P.835 worker (default: 4)",
+        help="maximum CPU threads per DNSMOS P.835 session (default: 4)",
     )
     parser.add_argument(
-        "--jobs", type=int, default=1, help="CPU workers for files or long PESQ recordings (default: 1)",
+        "--jobs", type=int, default=4, help="CPU workers for files or long PESQ recordings (default: 4)",
     )
     parser.add_argument("-o", "--output", type=Path, help="write per-file scores to a CSV (default: stdout)")
     args = parser.parse_args()
     for option, value in (("--jobs", args.jobs), ("--dnsmos-threads", args.dnsmos_threads)):
         if value < 1:
             parser.error(f"{option} must be at least 1")
-    default_metrics = LEGACY_METRICS if args.pesq_mode else METRICS
-    metrics = tuple(dict.fromkeys(args.metrics or default_metrics))
+    metrics = tuple(dict.fromkeys(args.metrics or METRICS))
     reference = None if metrics == ("dnsmos",) else args.reference
     if reference is None and metrics != ("dnsmos",):
         parser.error("--reference is required for SI-SDR, PESQ, STOI and ESTOI")

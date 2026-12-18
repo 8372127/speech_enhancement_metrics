@@ -5,8 +5,9 @@
 首次配置 CPU 环境时，在工具目录里用 `tools` Conda 环境安装依赖。
 
 ```bash
-cd 'speech enhancement metrics'
-conda run -n tools python -m pip install -r requirements.txt
+cd speech_enhancement_metrics
+conda activate tools
+pip install -r requirements.txt
 ```
 
 ## 用法
@@ -14,14 +15,14 @@ conda run -n tools python -m pip install -r requirements.txt
 ### 单对音频
 
 ```bash
-conda run -n tools python evaluate.py \
+python evaluate.py \
   --reference clean.wav --enhanced enhanced.wav
 ```
 
 ### 批量计算并保存 CSV
 
 ```bash
-conda run -n tools python evaluate.py \
+python evaluate.py \
   --reference data/clean --enhanced data/enhanced --output scores.csv
 ```
 
@@ -37,7 +38,7 @@ utt002 audio/002.wav
 ```
 
 ```bash
-conda run -n tools python evaluate.py \
+python evaluate.py \
   --reference clean.scp --enhanced enhanced.scp --output scores.csv
 ```
 
@@ -48,14 +49,14 @@ conda run -n tools python evaluate.py \
 `--metrics` 可以指定一个或多个指标。可选名称为 `si-sdr`、`pesq-wb`、`pesq-nb`、`stoi`、`estoi` 和 `dnsmos`，CSV 只输出所选指标的分数列。
 
 ```bash
-conda run -n tools python evaluate.py \
+python evaluate.py \
   --reference clean.wav --enhanced enhanced.wav --metrics stoi
 ```
 
 单独计算 DNSMOS 时，只需提供增强音频。
 
 ```bash
-conda run -n tools python evaluate.py \
+python evaluate.py \
   --enhanced data/enhanced --metrics dnsmos --output dnsmos.csv
 ```
 
@@ -66,7 +67,7 @@ conda run -n tools python evaluate.py \
 `--device cuda` 可将 SI-SDR、STOI、ESTOI 和 DNSMOS 的计算交给 GPU。SI-SDR、STOI、ESTOI 需要 `cupy-cuda12x`。DNSMOS 需要带 `CUDAExecutionProvider` 的 `onnxruntime-gpu`，可以用 `onnxruntime-gpu[cuda,cudnn]` 配置 CUDA 和 cuDNN 运行库。同一环境只安装 `onnxruntime` 和 `onnxruntime-gpu` 中的一个，两个发行包提供同名的 Python 模块。
 
 ```bash
-conda run -n tools python evaluate.py \
+python evaluate.py \
   --reference clean.scp --enhanced enhanced.scp --output scores.csv --device cuda
 ```
 
@@ -76,12 +77,12 @@ conda run -n tools python evaluate.py \
 
 目录或 SCP 清单可以用 `--jobs 4` 同时处理最多 4 个 CPU 评分任务。CPU 端只算 SI-SDR、STOI 或 ESTOI 时使用线程池，包含 PESQ 或 CPU DNSMOS 时使用进程池。混合 CPU/CUDA 评分时，CPU 任务与复用同一个 CUDA 模型的 GPU 任务并行执行。CSV 按输入顺序写出。
 
-`--dnsmos-threads 8` 可提高 CPU DNSMOS 的 P.835 每进程线程上限。默认上限为 4，实际线程数按可用 CPU 和并行任务数分配。单独跑 DNSMOS 或和其他指标一起跑时均可使用。
+`--dnsmos-threads` 设置 DNSMOS P.835 会话的 CPU 线程上限。CPU 和 CUDA 模式的默认上限都是 4，实际线程数按可用 CPU 和并行任务数分配。单独跑 DNSMOS 或和其他指标一起跑时均可使用。
 
 单对长录音的 PESQ 有至少 5 个非全静音片段时，`--jobs` 也可以并行给这些片段评分。单选 PESQ-WB、单选 PESQ-NB 或同时选择两项均可使用。
 
 ```bash
-conda run -n tools python evaluate.py \
+python evaluate.py \
   --reference clean.scp --enhanced enhanced.scp --output scores.csv --jobs 4
 ```
 
@@ -90,11 +91,11 @@ conda run -n tools python evaluate.py \
 默认 CSV 同时包含 `pesq-wb`（16 kHz 宽带）和 `pesq-nb`（8 kHz 窄带）。只想计算这两项时，可以指定 `--metrics pesq-wb pesq-nb`。单独选择其中一项时，只输出对应的分数列。
 
 ```bash
-conda run -n tools python evaluate.py \
+python evaluate.py \
   --reference clean.wav --enhanced enhanced.wav --metrics pesq-wb pesq-nb
 ```
 
-旧命令中的 `--metrics pesq` 仍输出单列 `pesq`，默认使用宽带模式。`--pesq-mode nb` 仍可为这一列选择窄带模式。
+`--metrics pesq` 使用宽带模式，输出列名为 `pesq`。只算窄带时使用 `--metrics pesq-nb`。
 
 ## 音频处理与输出
 

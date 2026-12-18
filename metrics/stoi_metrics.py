@@ -14,12 +14,6 @@ def check_reference(reference, rate):
         raise ValueError("STOI and ESTOI require a reference with enough speech frames")
 
 
-def stoi_score(reference, enhanced, rate, extended):
-    """Score one selected STOI variant on the CPU."""
-    metric = "estoi" if extended else "stoi"
-    return stoi_scores(reference, enhanced, rate, (metric,))[metric]
-
-
 @lru_cache(maxsize=16)
 def _resampling_filter(rate):
     # Match pystoi's Octave-compatible filter, including its gain normalization.
@@ -105,8 +99,3 @@ def stoi_scores(reference, enhanced, rate, metrics, array_module=np):
         total = array_module.sum(ref_normalized * enh_normalized)
         scores["estoi"] = float(total / (N * ref_segments.shape[0]))
     return scores
-
-
-def stoi_cuda_scores(reference, enhanced, rate, metrics, cuda):
-    """Score STOI/ESTOI using the provided CUDA array module."""
-    return stoi_scores(reference, enhanced, rate, metrics, cuda)
